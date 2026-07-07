@@ -18,6 +18,8 @@ Public API:
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 import time
 import urllib.parse
 from http.cookiejar import Cookie, MozillaCookieJar
@@ -144,6 +146,36 @@ def parse_session_cookie(value: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Atomic 0600 persistence
+# ---------------------------------------------------------------------------
+def _atomic_save_jar(jar: MozillaCookieJar, path: Path) -> None:
+    """Save a cookie jar to `path` atomically as mode 0600 (no umask race).
+
+    Writes to a temp file in the same dir (created 0600 by mkstemp), then
+    os.replace()s it into place. A chmod-after-write leaves the file briefly
+    world-readable under a permissive umask; this doesn't. The parent dir is
+    created 0700 since cookies are session secrets.
+    """
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        path.parent.chmod(0o700)
+    except OSError:
+        pass
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".cookies-", suffix=".txt")
+    os.close(fd)
+    try:
+        jar.save(tmp, ignore_discard=True, ignore_expires=True)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, str(path))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+# ---------------------------------------------------------------------------
 # Save / load (Mozilla cookie jar format — compatible with `requests`)
 # ---------------------------------------------------------------------------
 def save_to_file(cookies: dict[str, str], path: Path | str) -> int:
@@ -156,7 +188,6 @@ def save_to_file(cookies: dict[str, str], path: Path | str) -> int:
     Returns the number of cookies written.
     """
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
 
     jar = MozillaCookieJar(str(path))
     # Use a long-future expiry — the real expiry is enforced server-side
@@ -186,9 +217,8 @@ def save_to_file(cookies: dict[str, str], path: Path | str) -> int:
             )
         )
 
-    jar.save(ignore_discard=True, ignore_expires=True)
-    # Restrict permissions: cookies are session secrets.
-    path.chmod(0o600)
+    # Atomic 0600 write (see _atomic_save_jar): cookies are session secrets.
+    _atomic_save_jar(jar, path)
     return len(jar)
 
 
@@ -214,7 +244,6 @@ def save_jar_to_file(jar, path: Path | str) -> int:
     `de.scalable.capital` domain. That's a 400-error trap.
     """
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
 
     out = MozillaCookieJar(str(path))
     count = 0
@@ -225,8 +254,8 @@ def save_jar_to_file(jar, path: Path | str) -> int:
         out.set_cookie(c)
         count += 1
 
-    out.save(ignore_discard=True, ignore_expires=True)
-    path.chmod(0o600)
+    # Atomic 0600 write (see _atomic_save_jar): cookies are session secrets.
+    _atomic_save_jar(out, path)
     return count
 
 

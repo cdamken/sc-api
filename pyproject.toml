@@ -25,6 +25,10 @@ dependencies = [
     # Scalable's bot detection serves a captcha-free form (plain requests gets
     # fingerprinted and walled). auth.py falls back to requests if it's absent.
     "curl_cffi>=0.7",
+    # Pin the transitive `cryptography` floor above CVE-2024-12797 (affects
+    # 42.0.0–44.0.0; RFC7250 raw-public-key TLS handshake). Not exploitable
+    # in our standard-TLS usage, but keep the floor clean on venv refresh.
+    "cryptography>=44.0.1",
 ]
 
 [project.optional-dependencies]

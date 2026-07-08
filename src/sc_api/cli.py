@@ -82,8 +82,10 @@ def _build_parser() -> argparse.ArgumentParser:
     al = auth_sub.add_parser("login",
                               help="Programmatic login: email+password+push (PRIMARY mode)")
     al.add_argument("--email", required=True, help="Scalable login email")
-    al.add_argument("--password", default=None,
-                    help="Password (prompted if omitted — recommended)")
+    # No --password flag on purpose: a password on argv leaks via `ps aux`,
+    # /proc, and shell history (a real disclosure path on the shared server).
+    # The password comes from the SC_PASSWORD env var or an interactive
+    # getpass prompt instead. See _cmd_auth_login.
     al.add_argument("--name", default=None, help="Friendly profile name (optional)")
     al.add_argument("--set-active", action="store_true",
                     help="Also mark this profile as the active one")
@@ -205,9 +207,13 @@ def _cmd_auth_login(args: argparse.Namespace) -> int:
     push approval per fresh session, cookies persist for hours.
     """
     import getpass
+    import os
     import sys
 
-    password = args.password
+    # Password source, in order: SC_PASSWORD env var → interactive prompt.
+    # Never a CLI flag (would leak via `ps`/history). For unattended
+    # auto-relogin, credentials.json (mode 0600) is consumed elsewhere.
+    password = os.environ.get("SC_PASSWORD")
     if not password:
         password = getpass.getpass("Scalable password: ")
 

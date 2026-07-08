@@ -20,8 +20,10 @@ re-scrape the cockpit every run.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import tempfile
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -90,7 +92,46 @@ def _validate_email(email: str) -> str:
 
 
 def _ensure_dirs() -> None:
-    PROFILES_DIR.mkdir(parents=True, exist_ok=True)
+    # 0700: these dirs hold cookies + credentials (secrets). mkdir()'s mode
+    # is masked by the umask, so chmod explicitly after creating.
+    BASE_DIR.mkdir(mode=0o700, exist_ok=True)
+    PROFILES_DIR.mkdir(mode=0o700, exist_ok=True)
+    for d in (BASE_DIR, PROFILES_DIR):
+        try:
+            d.chmod(0o700)
+        except OSError:
+            pass
+
+
+def _mkdir_private(path: Path) -> None:
+    """Create a directory (and parents) restricted to the owner (0700)."""
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        path.chmod(0o700)
+    except OSError:
+        pass
+
+
+def _atomic_write(path: Path, data: str, mode: int = 0o600) -> None:
+    """Write `data` to `path` atomically with `mode`, no umask race.
+
+    Writes to a temp file in the same dir (mkstemp → 0600), sets the final
+    mode, then os.replace()s it into place. A crash mid-write never leaves a
+    truncated or world-readable file at the target path.
+    """
+    _mkdir_private(path.parent)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-", suffix=path.suffix)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(data)
+        os.chmod(tmp, mode)
+        os.replace(tmp, str(path))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _now_iso() -> str:
@@ -114,7 +155,7 @@ def create(email: str, name: str | None = None) -> Profile:
         return load(email)
 
     prof = Profile(email=email, name=name, created_at=_now_iso(), updated_at=_now_iso())
-    prof.dir.mkdir(parents=True, exist_ok=True)
+    _mkdir_private(prof.dir)
     _write_meta(prof)
     return prof
 
@@ -187,9 +228,10 @@ def update_identity(
 
 
 def _write_meta(profile: Profile) -> None:
-    profile.meta_file.write_text(
+    _atomic_write(
+        profile.meta_file,
         json.dumps(asdict(profile), indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
+        mode=0o600,
     )
 
 
@@ -208,12 +250,16 @@ def save_credentials(profile: Profile, email: str, password: str) -> None:
     For multi-user ownCloud, this file is NOT used — credentials live in
     `oc_preferences` encrypted with `ICrypto` instead.
     """
-    profile.dir.mkdir(parents=True, exist_ok=True)
+    _mkdir_private(profile.dir)
     payload = {"email": email, "password": password}
-    profile.credentials_file.write_text(
-        json.dumps(payload, indent=2) + "\n", encoding="utf-8",
+    # Atomic 0600 write: the temp file is created 0600 and renamed into
+    # place, so the plaintext password is never briefly world-readable
+    # (which a chmod-after-write would allow under a permissive umask).
+    _atomic_write(
+        profile.credentials_file,
+        json.dumps(payload, indent=2) + "\n",
+        mode=0o600,
     )
-    profile.credentials_file.chmod(0o600)
 
 
 def load_credentials(profile: Profile) -> dict | None:

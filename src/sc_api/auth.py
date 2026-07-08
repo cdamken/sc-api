@@ -88,6 +88,35 @@ PUSH_POLL_TIMEOUT_SEC = 120.0
 
 
 # ---------------------------------------------------------------------------
+# Secret scrubbing
+# ---------------------------------------------------------------------------
+# Auth0 login HTML / redirect URLs carry a `state` token (and sometimes
+# code/nonce/token params) that can be replayed. Scrub them before a body
+# ever lands in an exception message, a log line, or a debug dump on disk.
+_SENSITIVE_KEYS = "state|code|nonce|token|access_token|id_token|refresh_token|password|session_token"
+_QS_SECRET_RE = re.compile(
+    rf'((?:{_SENSITIVE_KEYS})=)[^&"\'\s<>]+', re.IGNORECASE,
+)
+_FORM_SECRET_RE = re.compile(
+    rf'(name="(?:{_SENSITIVE_KEYS})"[^>]*\bvalue=")[^"]*(")', re.IGNORECASE,
+)
+
+
+def _scrub_sensitive(text: str) -> str:
+    """Redact state/token-style secrets from arbitrary text or HTML."""
+    if not text:
+        return text
+    text = _QS_SECRET_RE.sub(r"\1[REDACTED]", text)
+    text = _FORM_SECRET_RE.sub(r"\1[REDACTED]\2", text)
+    return text
+
+
+def _redact_body(text: str, limit: int = 200) -> str:
+    """Truncate a response body and scrub secrets before it goes in an error."""
+    return _scrub_sensitive((text or "")[:limit])
+
+
+# ---------------------------------------------------------------------------
 # Exceptions
 # ---------------------------------------------------------------------------
 # The login hierarchy lives in exceptions.py (its canonical home, with the
@@ -231,13 +260,13 @@ def _post_auth_graphql(
     )
     if r.status_code >= 500:
         raise LoginError(
-            f"/auth/graphql {operation_name} → {r.status_code}: {r.text[:200]}"
+            f"/auth/graphql {operation_name} → {r.status_code}: {_redact_body(r.text)}"
         )
     try:
         payload = r.json()
     except ValueError as e:
         raise LoginError(
-            f"/auth/graphql {operation_name} returned non-JSON: {r.text[:200]}"
+            f"/auth/graphql {operation_name} returned non-JSON: {_redact_body(r.text)}"
         ) from e
     errs = payload.get("errors")
     if errs:
@@ -273,7 +302,7 @@ def _do_auth0_password_login(
     r = session.get(LOGIN_START, allow_redirects=True, timeout=20)
     if r.status_code != 200:
         raise LoginError(
-            f"Initial GET {LOGIN_START} returned {r.status_code}: {r.text[:200]}"
+            f"Initial GET {LOGIN_START} returned {r.status_code}: {_redact_body(r.text)}"
         )
     if "secure.scalable.capital/u/login" not in r.url:
         raise LoginError(
@@ -308,7 +337,7 @@ def _do_auth0_password_login(
         )
     if r2.status_code >= 400:
         raise LoginError(
-            f"POST /u/login → {r2.status_code}: {r2.text[:200]}"
+            f"POST /u/login → {r2.status_code}: {_redact_body(r2.text)}"
         )
 
     # 4. Should be on /auth/mfa-check or /cockpit/ now. Both are OK.
@@ -462,34 +491,57 @@ def _looks_like_nanoid(s: str) -> bool:
 def _dump_failed_extraction(candidates: list[tuple[str, str]], jar) -> str:
     """Save HTML + cookie names of the failed login attempt for offline debugging.
 
-    Returns the directory path so the user can share it. NOT written to a
-    fixed location — picks a place under the sc-api repo's discovery/ dir
-    if we can find it, otherwise /tmp.
+    Returns the directory path so the user can share it. Never written to a
+    world-readable, predictable /tmp path: prefers the sc-api repo's
+    discovery/ dir (dev checkout), else a private `~/.sc-api/discovery/`,
+    else a `tempfile.mkdtemp()` dir (created 0700). The dump dir itself is
+    created mode 0700, and the saved HTML has state/token params scrubbed —
+    the login flow HTML can otherwise carry a replayable `state` token.
     """
     import os
+    import tempfile
     import time
     from pathlib import Path
 
     base = None
-    # Try to write inside the package's discovery dir if we can locate it.
+    # Try to write inside the package's discovery dir if we can locate it
+    # (dev checkout only — the file lives under src/sc_api/ in a repo).
     try:
         pkg_dir = Path(__file__).resolve().parent.parent.parent  # repo root
         candidate = pkg_dir / "discovery"
-        if candidate.is_dir() or pkg_dir.is_dir():
-            candidate.mkdir(exist_ok=True)
+        if (candidate.is_dir() or (pkg_dir / "src").is_dir()):
+            candidate.mkdir(mode=0o700, exist_ok=True)
             base = candidate
     except Exception:
         pass
+    # Otherwise a private per-user dir under ~/.sc-api/ (never /tmp with a
+    # guessable name under the default umask).
     if base is None:
-        base = Path("/tmp")
+        try:
+            candidate = Path.home() / ".sc-api" / "discovery"
+            candidate.mkdir(mode=0o700, parents=True, exist_ok=True)
+            base = candidate
+        except Exception:
+            base = None
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    dump_dir = base / f"login-debug-{stamp}"
-    dump_dir.mkdir(parents=True, exist_ok=True)
+    if base is None:
+        # Last resort: mkdtemp() creates a unique 0700 dir, no name to guess.
+        dump_dir = Path(tempfile.mkdtemp(prefix=f"sc-api-login-debug-{stamp}-"))
+    else:
+        dump_dir = base / f"login-debug-{stamp}"
+        dump_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # mkdir()'s mode is masked by the umask; force 0700 explicitly.
+    try:
+        os.chmod(dump_dir, 0o700)
+    except OSError:
+        pass
 
     for i, (url, html_text) in enumerate(candidates):
         safe = re.sub(r"[^a-zA-Z0-9]+", "_", url)[:80]
-        (dump_dir / f"{i:02d}_{safe}.html").write_text(html_text, encoding="utf-8")
+        (dump_dir / f"{i:02d}_{safe}.html").write_text(
+            _scrub_sensitive(html_text), encoding="utf-8",
+        )
 
     # Cookie names only (no values — secrets)
     cookie_summary = sorted({

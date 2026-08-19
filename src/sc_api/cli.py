@@ -132,6 +132,7 @@ def _build_parser() -> argparse.ArgumentParser:
         ("watchlist", _cmd_port_watchlist),
         ("snapshot", _cmd_port_snapshot),
         ("crypto", _cmd_port_crypto),
+        ("crypto-positions", _cmd_port_crypto_positions),
         ("interest", _cmd_port_interest),
     ):
         sp = port_sub.add_parser(name)
@@ -378,6 +379,12 @@ def _cmd_port_snapshot(args: argparse.Namespace) -> int:
 def _cmd_port_crypto(args: argparse.Namespace) -> int:
     c = ScalableClient.from_active()
     _print_json(_portfolio.crypto_performance(c, portfolio_id=args.portfolio_id))
+    return 0
+
+
+def _cmd_port_crypto_positions(args: argparse.Namespace) -> int:
+    c = ScalableClient.from_active()
+    _print_json(_portfolio.crypto_positions(c, portfolio_id=args.portfolio_id))
     return 0
 
 

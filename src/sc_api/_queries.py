@@ -396,6 +396,42 @@ query getCryptoPerformance($personId: ID!, $portfolioId: ID!) {
 }
 """
 
+# Per-coin crypto holdings. Discovered from the cockpit web app (operation
+# `getInventory` -> CryptoOnBrokerPortfolioFragment). `crypto.coins` returns
+# the FULL tradeable catalog (~32 coins); held coins carry `hasInventory:
+# true` plus a non-zero `position`. Minimal field set validated live against
+# /cockpit/graphql. Requires the CRYPTO_MULTI_ETP feature flag (default).
+GET_CRYPTO_INVENTORY = """
+query getCryptoInventory($personId: ID!, $portfolioId: ID!) {
+  account(id: $personId) {
+    id
+    brokerPortfolio(id: $portfolioId) {
+      id
+      crypto {
+        id
+        coins {
+          id
+          ticker
+          name
+          iconUrl
+          hasInventory
+          savingsPlanAmount
+          buyIn
+          position { filled sellable pending fifoPrice }
+          quoteTick {
+            midPrice
+            currency
+            positionValuation
+            performancesByTimeframe { timeframe performance simpleAbsoluteReturn }
+          }
+          inventory { coinQuoteTick { isin } }
+        }
+      }
+    }
+  }
+}
+"""
+
 TIME_WEIGHTED_RETURN = """
 query timeWeightedReturn($personId: ID!, $portfolioId: ID!, $includeYearToDate: Boolean) {
   account(id: $personId) {

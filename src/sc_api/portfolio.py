@@ -210,6 +210,82 @@ def crypto_performance(
 
 
 # ---------------------------------------------------------------------------
+# Crypto per-coin holdings
+# ---------------------------------------------------------------------------
+def crypto_positions(
+    client: ScalableClient,
+    *,
+    portfolio_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Individual crypto coin holdings (the ones the user actually owns).
+
+    Scalable's `crypto.coins` returns the whole tradeable catalog; we keep
+    only coins flagged `hasInventory` and normalize each into a flat row:
+
+        { ticker, name, iconUrl, isin, quantity, costPerUnit, costBasis,
+          price, currency, value, unrealisedReturn, unrealisedReturnPct,
+          savingsPlanAmount }
+
+    `value` prefers the API's `positionValuation`; when that is null we fall
+    back to quantity * midPrice. Requires CRYPTO_MULTI_ETP (default flag).
+    """
+    pid = _resolve_portfolio_id(client, portfolio_id)
+    data = client.graphql(
+        operation_name="getCryptoInventory",
+        query=_queries.GET_CRYPTO_INVENTORY,
+        variables={"personId": _person_id(client), "portfolioId": pid},
+        portfolio_id_for_referer=pid,
+    )
+    coins = (
+        data.get("account", {})
+        .get("brokerPortfolio", {})
+        .get("crypto", {})
+        .get("coins", [])
+    ) or []
+
+    rows: list[dict[str, Any]] = []
+    for c in coins:
+        if not c.get("hasInventory"):
+            continue
+        pos = c.get("position") or {}
+        tick = c.get("quoteTick") or {}
+        qty = pos.get("filled")
+        price = tick.get("midPrice")
+        cost_basis = c.get("buyIn")
+        value = tick.get("positionValuation")
+        if value is None and qty is not None and price is not None:
+            value = qty * price
+        # ISIN lives on the ETP-security quote tick, not the coin quoteTick.
+        isin = None
+        for inv in (c.get("inventory") or []):
+            cq = inv.get("coinQuoteTick") or {}
+            if cq.get("isin"):
+                isin = cq["isin"]
+                break
+        unrealised = None
+        unrealised_pct = None
+        if value is not None and cost_basis not in (None, 0):
+            unrealised = value - cost_basis
+            unrealised_pct = unrealised / cost_basis
+        rows.append({
+            "ticker": c.get("ticker"),
+            "name": c.get("name"),
+            "iconUrl": c.get("iconUrl"),
+            "isin": isin,
+            "quantity": qty,
+            "costPerUnit": pos.get("fifoPrice"),
+            "costBasis": cost_basis,
+            "price": price,
+            "currency": tick.get("currency"),
+            "value": value,
+            "unrealisedReturn": unrealised,
+            "unrealisedReturnPct": unrealised_pct,
+            "savingsPlanAmount": c.get("savingsPlanAmount"),
+        })
+    return rows
+
+
+# ---------------------------------------------------------------------------
 # Time-weighted return timeseries
 # ---------------------------------------------------------------------------
 def timeseries(
@@ -252,15 +328,17 @@ def snapshot(
 ) -> dict[str, Any]:
     """One call to grab the bundle Dashboard needs on page load.
 
-    Runs inventory + cash + interest_rates + pending_orders_count
-    sequentially (5 GraphQL POSTs). Returns:
+    Runs inventory + cash + interest_rates + pending_orders_count +
+    crypto_performance + crypto_positions sequentially (6 GraphQL POSTs).
+    Returns:
 
         {
           "inventory": {...},
           "cash":      {...},
           "interest":  {...},
           "pending_orders": int,
-          "crypto":    {...}  # may be empty if no crypto holdings
+          "crypto":    {...}  # aggregate crypto valuation (may be empty)
+          "crypto_positions": [...]  # per-coin holdings (may be empty list)
         }
     """
     pid = _resolve_portfolio_id(client, portfolio_id)
@@ -270,4 +348,5 @@ def snapshot(
         "interest": interest_rates(client, portfolio_id=pid),
         "pending_orders": pending_orders_count(client, portfolio_id=pid),
         "crypto": crypto_performance(client, portfolio_id=pid),
+        "crypto_positions": crypto_positions(client, portfolio_id=pid),
     }

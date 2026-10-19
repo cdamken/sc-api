@@ -20,18 +20,23 @@ classifiers = [
 dependencies = [
     "requests>=2.31",
     "websockets>=14",
-    "pycookiecheat>=0.7",
     # curl_cffi replays Chrome's TLS/JA3 fingerprint for the Auth0 login so
     # Scalable's bot detection serves a captcha-free form (plain requests gets
     # fingerprinted and walled). auth.py falls back to requests if it's absent.
     "curl_cffi>=0.7",
     # Pin the transitive `cryptography` floor above CVE-2024-12797 (affects
-    # 42.0.0–44.0.0; RFC7250 raw-public-key TLS handshake). Not exploitable
+    # 42.0.0-44.0.0; RFC7250 raw-public-key TLS handshake). Not exploitable
     # in our standard-TLS usage, but keep the floor clean on venv refresh.
     "cryptography>=44.0.1",
 ]
 
 [project.optional-dependencies]
+# Workstation-only cookie-import auth (sc_api.cookies). pycookiecheat pins
+# cryptography==43.*, which conflicts with the core cryptography>=44 floor, so
+# it is NOT a core dep: the import in cookies.py is lazy (try/except), headless
+# servers use programmatic login instead, and only desktop cookie-import needs
+# it. Install with: pip install "sc-api[cookies]".
+cookies = ["pycookiecheat>=0.7"]
 browser = ["playwright>=1.40"]
 dev = ["pytest>=7", "pytest-asyncio>=0.23", "playwright>=1.40"]
 

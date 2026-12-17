@@ -72,31 +72,31 @@ the JS challenge runs through Playwright **headless**, mirroring
 | Re-MFA cadence     | when the ~8h cookie dies → new push                |
 | Endpoint           | `de.scalable.capital` + `/cockpit/graphql` + WS    |
 
-> **CONTRASTE con GBM**: SC **no** sufre el burn-down del access token de GBM.
-> No apliques aquí el fix de refresh proactivo de gbm-mx-api. El "Update failed"
-> que vimos fue de **config/ruta** (`readRoutes()` sin exponer `benchmark`, o
-> cuenta equivocada), no de sesión. Ver ADR `2026-06-16 — SC` en
+> **CONTRAST with GBM**: SC does **not** suffer from GBM's access-token burn-down.
+> Do not apply gbm-mx-api's proactive refresh fix here. The "Update failed"
+> we saw was a **config/route** problem (`readRoutes()` not exposing `benchmark`, or
+> the wrong account), not a session problem. See ADR `2026-06-16 — SC` in
 > [../Portfolio-Master/DECISIONS.md](../Portfolio-Master/DECISIONS.md).
 
-## Disponibilidad de datos (confirmado 2026-06-16)
+## Data availability (confirmed 2026-06-16)
 
-UN solo login Auth0, **DOS productos** en arrays paralelos: **Broker** y
-**Wealth** (roboadvisor). **Ninguno es "solo posiciones"** — a diferencia de la
-cuenta Trading USA de GBM, no hay aquí una cuenta con ese gap:
+ONE single Auth0 login, **TWO products** in parallel arrays: **Broker** and
+**Wealth** (roboadvisor). **Neither is "solo posiciones" (positions only)** — unlike
+GBM's Trading USA account, there is no account with that gap here:
 
 - **Broker**: `inventory.json` (+`fifoPrice`), `cash.json`, `transactions.json`
-  (BUY/SELL/DEPOSIT/WITHDRAWAL/DISTRIBUTION/TAX/INTEREST…, discriminador
-  `__typename`). `SECURITY_TRANSACTION` trae `side` + `amount` → **sin gap de
-  total de orden**.
+  (BUY/SELL/DEPOSIT/WITHDRAWAL/DISTRIBUTION/TAX/INTEREST…, discriminator
+  `__typename`). `SECURITY_TRANSACTION` carries `side` + `amount` → **no
+  order-total gap**.
 - **Wealth**: `wealth.json` + `wealth_detail.json` (TWR, `valuationHistory`,
-  allocation — datos ricos).
-- Opcionales: `broker_overview`, `savings`, `watchlist`, `crypto`, `interest`.
-- Moneda **EUR**.
-- Gaps menores: yield-on-cost cruza `fifoPrice`; `wealth_detail` se trae una vez
-  (puede ir atrasado); paginación por cursor de `savings` sin confirmar; quotes
-  realtime por WS sin cablear.
+  allocation — rich data).
+- Optional: `broker_overview`, `savings`, `watchlist`, `crypto`, `interest`.
+- Currency **EUR**.
+- Minor gaps: yield-on-cost cross-references `fifoPrice`; `wealth_detail` is fetched once
+  (it can lag behind); cursor pagination of `savings` unconfirmed; realtime
+  quotes over WS not wired.
 
-→ La nota de UI "solo posiciones" es **exclusiva de GBM**; SC no la lleva.
+→ The "solo posiciones" UI note is **exclusive to GBM**; SC does not carry it.
 
 ## Protocol — what we know going in (verify in Phase 0)
 
@@ -135,10 +135,10 @@ Pattern #5 from
 [`../TR-GBM-Project/TECHNICAL-PATTERNS.md`](../TR-GBM-Project/TECHNICAL-PATTERNS.md):
 `login_or_refresh()` that tries persisted session → full login (push
 required). Persist atomically (tmp → fsync → rename) to
-`~/.sc-api/session.json` mode 0600. **Confirmed 2026-06-16**: la sesión es una
-cookie con techo ~8h; el patrón es **re-auth on-demand ante 401/403** (no
-keepalive como tr-api, no refresh-Bearer proactivo como gbm-mx-api). Poll a
-`validate2faOnLogin` ~120s durante el login con push.
+`~/.sc-api/session.json` mode 0600. **Confirmed 2026-06-16**: the session is a
+cookie with a ceiling of ~8h; the pattern is **on-demand re-auth on 401/403** (no
+keepalive like tr-api, no proactive refresh-Bearer like gbm-mx-api). Poll
+`validate2faOnLogin` for ~120s during the push login.
 
 ## Repo layout (mirrors tr-api)
 
@@ -189,50 +189,21 @@ docs/
 - UI strings on Dashboard: **English** (matches TR — Scalable's audience is
   German/EU English-speaking, not Spanish like GBM)
 
-## Python version — server constraint is non-negotiable
+## Python version and server
 
-- `requires-python = ">=3.10"` — same floor as tr-api and gbm-mx-api.
-- **Server `cloud.damken.com` (snoopy5, Ubuntu 20.04 LTS) ships Python 3.8.10
-  as the system interpreter — that's BELOW our floor.** The system Python
-  cannot be upgraded (Ubuntu 20.04 sticks with 3.8 for security updates).
-  Workaround already in place by Carlos:
-  - **Python 3.11.15 built from source at `/opt/python-3.11/`** (NOT apt,
-    NOT deadsnakes; just a vanilla configure/make install).
-  - All app venvs live next to it: `/opt/tr-venv/`, `/opt/gbm-venv/`, and
-    we'll add `/opt/sc-venv/` for this trio. Each was created with
-    `sudo /opt/python-3.11/bin/python3.11 -m venv /opt/<app>-venv`.
-  - The internal `damken8-php84` box has Python 3.14 native (Ubuntu 26.04)
-    but ownCloud doesn't live there — IGNORE it for sc-api.
-- **Local dev**: pin `sc-api/.venv/` to 3.11.15 (Homebrew `python@3.11`) so
-  your local dev catches any 3.12+-specific issue before it hits the
-  server. Carlos's Mac default `python3` is 3.14 — never use it for this
-  venv. Recreate:
-  ```
-  rm -rf .venv
-  $(brew --prefix python@3.11)/bin/python3.11 -m venv .venv
-  .venv/bin/pip install -e .
-  ```
-- Audited: no PEP 695 generic syntax, no `tomllib`, no `@override`, no
-  `asyncio.Runner`, no `TypeVarTuple` — nothing that breaks on 3.11.
-  All modules use `from __future__ import annotations` so `X | None`
-  type unions are evaluated as strings (safe on any 3.7+).
-
-## First-time server setup for `/opt/sc-venv/`
-
-Mirror of what Carlos already did for tr-venv/gbm-venv:
-
-```bash
-ssh snoopy5
-sudo /opt/python-3.11/bin/python3.11 -m venv /opt/sc-venv
-sudo /opt/sc-venv/bin/pip install --upgrade pip
-sudo /opt/sc-venv/bin/pip install \
-    "sc-api @ git+https://github.com/cdamken/sc-api.git"
-sudo /opt/sc-venv/bin/python -c "import sc_api; print(sc_api.__version__)"
-```
-
-After this one-time setup, the ownCloud deploy script
-(`Scalable-Capital-owncloud/scripts/deploy.sh`) handles all subsequent
-reinstalls via `--force-reinstall --no-deps`.
+- `requires-python = ">=3.10"`, same floor as tr-api and gbm-mx-api.
+- The live server is `snoopy6` (`cloud.damken.com:2222`): Ubuntu 26.04 with
+  Python 3.14.4 as the system interpreter (checked 15.12.2026). Code must run on 3.14.
+- Each ownCloud app carries its own Python stack. For this trio the venv is
+  `/var/www/owncloud/apps/scalable_capital/python/.venv`. The ownCloud deploy script
+  (`Scalable-Capital-owncloud/scripts/deploy.sh`) creates it and reinstalls sc-api
+  with `--force-reinstall --no-deps`.
+- The old setup no longer exists on the live server: `/opt/python-3.11/` and
+  `/opt/sc-venv/` were on `snoopy5` (Ubuntu 20.04, Python 3.8), which was frozen on
+  13.11.2026. Do not deploy there.
+- All modules use `from __future__ import annotations`, and the code avoids PEP 695
+  generics, `tomllib`, `@override`, `asyncio.Runner` and `TypeVarTuple`, so it also
+  runs on 3.10 and 3.11.
 
 ## Current status (2026-06-06)
 
